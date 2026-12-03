@@ -415,3 +415,10 @@ test('slozeniStale: chybějící nebo týden starý index → obnovit, čerstvé
   const s3 = makeGas({ Slozeni: [['klic'], ...fresh('2026-11-10')] });
   assert.equal(vm.runInContext(`slozeniStale(new Date('2026-11-27'))`, s3.ctx), true);
 });
+
+test('refreshNav: z časovače nevrací webovou odpověď (Google ji hlásil jako „server error"), z appky ano', () => {
+  const { ctx } = makeGas({});
+  vm.runInContext('refreshNavCore = function (e) { return "ODPOVED"; }', ctx);
+  assert.equal(vm.runInContext('refreshNav({ triggerUid: "t1" })', ctx), undefined);
+  assert.equal(vm.runInContext('refreshNav()', ctx), 'ODPOVED');
+});

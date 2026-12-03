@@ -1031,7 +1031,16 @@ function triggerPlan(e, dow) {
   return { scheduled: scheduled, t212: scheduled, weekly: scheduled && dow === 1, alert: !scheduled || dow === 1 };
 }
 
+// Jméno, na které míří noční časovač i tlačítko v appce. Z časovače se nic
+// nevrací: webová odpověď (ContentService) na konci běhu z časovače nemá kam
+// jít a Google pak běh hlásil jako „server error", i když vše doběhlo (list Beh).
 function refreshNav(e) {
+  var res = refreshNavCore(e);
+  if (e && e.triggerUid) return;
+  return res;
+}
+
+function refreshNavCore(e) {
   var plan = triggerPlan(e, Number(Utilities.formatDate(new Date(), 'Europe/Prague', 'u')));
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
