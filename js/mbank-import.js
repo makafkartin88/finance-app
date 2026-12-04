@@ -2,8 +2,7 @@ import { escHtml, jsArg, safeUrl } from './html.js';
 import { GAS_URL, CATEGORIES } from './config.js';
 import { state } from './state.js';
 import { parseRow, fetchSheet, postJson } from './utils.js';
-import { newId } from './tx-core.js';
-import { ACCT_RE, normAccount, guessCategory, isSavingsTransfer, matchDuplicates } from './mbank-core.js';
+import { ACCT_RE, normAccount, guessCategory, isSavingsTransfer, matchDuplicates, mbankSheetRow } from './mbank-core.js';
 import { toast, boot } from './app.js';
 
 // Heslo k PDF výpisu — jen localStorage, nikdy v kódu (repo je veřejné)
@@ -42,42 +41,8 @@ async function procMbankFile(src, srcName) {
   if (!state._mbankImportFile) state._mbankImportFile = fname;
 
   try {
-    if (typeof pdfjsLib === 'undefined') throw new Error('pdf.js se nepodařilo načíst — zkontroluj internetové připojení');
-    pdfjsLib.GlobalWorkerOptions.workerSrc =
-      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-
-    // Heslo: z pole v modalu, jinak zapamatované z minula (localStorage —
-    // repo je veřejné, heslo tedy NIKDY do kódu). Po úspěchu se uloží,
-    // takže další výpisy už heslo nevyžadují.
-    const password = document.getElementById('mbankPassword')?.value
-      || localStorage.getItem(MBANK_PWD_KEY) || '';
-
     const arrayBuffer = src instanceof ArrayBuffer ? src : await src.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false, password: password || undefined });
-
-    let usedPwd = password;
-    loadingTask.onPassword = (updateCallback, reason) => {
-      const msg = reason === 2 ? 'Nesprávné heslo, zadej znovu:' : 'Zadej heslo k PDF výpisu:';
-      const pwd = prompt(msg);
-      if (pwd !== null) { usedPwd = pwd; updateCallback(pwd); }
-      else throw new Error('Import zrušen — heslo nebylo zadáno');
-    };
-
-    const pdf = await loadingTask.promise;
-    if (usedPwd) localStorage.setItem(MBANK_PWD_KEY, usedPwd);
-
-    // Collect all text items with position and page info
-    const allItems = [];
-    for (let p = 1; p <= pdf.numPages; p++) {
-      const page    = await pdf.getPage(p);
-      const content = await page.getTextContent();
-      content.items.forEach(item => {
-        if (item.str.trim()) {
-          allItems.push({ str: item.str, x: item.transform[4], y: item.transform[5], page: p });
-        }
-      });
-    }
-
+    const allItems = await readMbankPdf(arrayBuffer, true);
     const rows = parseMbankItems(allItems);
     if (!rows.length) throw new Error('Nenalezeny žádné transakce. Ověř že nahráváš výpis z mBank (ne jiný dokument).');
 
@@ -89,6 +54,36 @@ async function procMbankFile(src, srcName) {
       <p style="color:var(--text2);font-size:12px;margin-top:6px">Ujisti se, že nahráváš PDF výpis z mBank a zadal správné heslo.</p>
     </div>`;
   }
+}
+
+/* PDF → textové položky s pozicí. Heslo: z pole v modalu, jinak zapamatované
+   z minula (localStorage — repo je veřejné, heslo tedy NIKDY do kódu ani na
+   server). interactive=false (automatický import): bez zapamatovaného nebo
+   při špatném hesle se nic neptá a skončí chybou → výpis zůstane v banneru. */
+async function readMbankPdf(arrayBuffer, interactive) {
+  if (typeof pdfjsLib === 'undefined') throw new Error('pdf.js se nepodařilo načíst — zkontroluj internetové připojení');
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const password = (interactive && document.getElementById('mbankPassword')?.value)
+    || localStorage.getItem(MBANK_PWD_KEY) || '';
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false, password: password || undefined });
+  let usedPwd = password;
+  loadingTask.onPassword = (updateCallback, reason) => {
+    if (!interactive) throw new Error('výpis je zaheslovaný a heslo není v tomhle prohlížeči uložené');
+    const msg = reason === 2 ? 'Nesprávné heslo, zadej znovu:' : 'Zadej heslo k PDF výpisu:';
+    const pwd = prompt(msg);
+    if (pwd !== null) { usedPwd = pwd; updateCallback(pwd); }
+    else throw new Error('Import zrušen — heslo nebylo zadáno');
+  };
+  const pdf = await loadingTask.promise;
+  if (usedPwd && interactive) localStorage.setItem(MBANK_PWD_KEY, usedPwd);
+  const allItems = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const content = await (await pdf.getPage(p)).getTextContent();
+    content.items.forEach(item => {
+      if (item.str.trim()) allItems.push({ str: item.str, x: item.transform[4], y: item.transform[5], page: p });
+    });
+  }
+  return allItems;
 }
 
 /* ── ČÍSLA ÚČTŮ (rozpoznání převodů Martin ↔ Šárka) ──
@@ -347,37 +342,22 @@ export async function confirmMbankImport() {
   if (btn) { btn.disabled = true; btn.textContent = 'Ukládám…'; }
 
   const rows = state._mbankRows || [];
-  const mn   = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const allRows = [];
 
   for (let i = 0; i < rows.length; i++) {
     if (!document.getElementById('mbc-'+i)?.checked) continue;
-
-    const isoDate = document.getElementById('mbd-'+i)?.value || rows[i].datum;
-    const popis   = (document.getElementById('mbs-'+i)?.value || rows[i].popis).trim();
-    const proti   = (document.getElementById('mbi-'+i)?.value || rows[i].protistrana || '').trim();
-    const typ     = document.getElementById('mbt-'+i)?.value || rows[i].typ;
-    const kat     = document.getElementById('mbk-'+i)?.value || rows[i].kategorie;
-    const osoba   = rows[i].osoba || 'Oba';
-    const metoda  = rows[i].metoda || 'Převod';
-    const bilance = document.getElementById('mbb-'+i)?.checked ? 'TRUE' : 'FALSE';
-    const castka  = Math.abs(parseFloat(document.getElementById('mbm-'+i)?.value || rows[i].castka) || 0);
-
-    if (!isoDate || !popis || !castka) continue;
-
-    const [yp, mp, dp] = isoDate.split('-');
-    const sheetDate = `${parseInt(mp)}/${parseInt(dp)}/${yp}`;
-    const mesic     = `${mn[parseInt(mp)]} ${yp}`;
-    const sign      = typ === 'Příjem' ? castka : -castka;
-    const id        = newId(yp, mp, dp, 'mb');
-
-    // Pořadí musí odpovídat mapě C v config.js — poslední sloupec (index 19)
-    // je `bilance`; dřív se neposílal vůbec, takže se převody mezi Martinem
-    // a Šárkou z importu nikdy do bilance nezapočítaly.
-    const row = [sheetDate, popis, castka, 'CZK', rows[i].ucet || 'Společný účet', typ, kat, osoba, metoda,
-                 proti, rows[i].poznamka || '', sign, mesic, yp, id,
-                 typ==='Výdaj'?castka:0, typ==='Příjem'?castka:0, sign, '', bilance];
-    allRows.push(row);
+    const t = {
+      ...rows[i],
+      datum:       document.getElementById('mbd-'+i)?.value || rows[i].datum,
+      popis:       (document.getElementById('mbs-'+i)?.value || rows[i].popis).trim(),
+      protistrana: (document.getElementById('mbi-'+i)?.value || rows[i].protistrana || '').trim(),
+      typ:         document.getElementById('mbt-'+i)?.value || rows[i].typ,
+      kategorie:   document.getElementById('mbk-'+i)?.value || rows[i].kategorie,
+      bilance:     !!document.getElementById('mbb-'+i)?.checked,
+      castka:      Math.abs(parseFloat(document.getElementById('mbm-'+i)?.value || rows[i].castka) || 0),
+    };
+    if (!t.datum || !t.popis || !t.castka) continue;
+    allRows.push(mbankSheetRow(t));
   }
 
   // Zápis MUSÍ projít dřív, než se výpis odbaví — dřív se chyba spolkla,
@@ -520,6 +500,60 @@ export async function importMbankFromDrive(fileId, filename) {
       <p style="color:var(--red);font-weight:600">Chyba stažení: ${e.message}</p>
       <p style="color:var(--text2);font-size:12px;margin-top:6px">Zkus výpis nahrát ručně přetažením do okna výše.</p></div>`;
   }
+}
+
+/* ── AUTOMATICKÝ IMPORT PŘI OTEVŘENÍ APPKY ──
+   Noční skript zachytí výpis z pošty; tady se při otevření appky sám
+   naimportuje — jen výpis z běžného účtu (mKonto), jen se zapamatovaným
+   heslem a bez transakcí, které už v appce jsou (duplicity se přeskočí).
+   Výpis si zařízení nejdřív zamluví na serveru, ať ho dvě otevřená
+   zařízení nenaimportují obě. Když cokoli selže, výpis se vrátí do fronty
+   a zůstane v banneru k ručnímu importu. */
+export async function autoImportMbank() {
+  if (state._mbankAutoRunning || !localStorage.getItem(MBANK_PWD_KEY)) return;
+  const todo = (state._mbankPending || []).filter(p => p.fileId && /^mKonto/i.test(p.filename))
+    .sort((a, b) => a.key - b.key);   // od nejstaršího měsíce
+  if (!todo.length) return;
+  state._mbankAutoRunning = true;
+  const done = [], failed = [];
+  try {
+    for (const p of todo) {
+      let claim = null;
+      try { claim = await postJson({ action: 'claimMbankImport', filename: p.filename }); } catch (e) { claim = null; }
+      if (!claim || !claim.ok) continue;
+      try {
+        const d = await postJson({ action: 'getDriveFile', fileId: p.fileId }, { tries: 2 });
+        const bytes = Uint8Array.from(atob(d.data), c => c.charCodeAt(0));
+        const rows = parseMbankItems(await readMbankPdf(bytes.buffer, false));
+        if (!rows.length) throw new Error('ve výpisu nejsou žádné transakce');
+        const fresh = rows.filter(r => !r._dupTx);
+        const sheetRows = fresh.map(mbankSheetRow);
+        if (sheetRows.length) await postJson({ sheet: 'Transakce', values: sheetRows });
+        sheetRows.forEach(row => state.txs.push(parseRow(row)));
+        await postJson({ action: 'markMbankImported', filename: p.filename });
+        done.push({ label: p.label || p.filename, n: sheetRows.length, dup: rows.length - fresh.length });
+      } catch (e) {
+        failed.push(`${p.label || p.filename}: ${e.message}`);
+        try { await postJson({ action: 'releaseMbankImport', filename: p.filename }); } catch (e2) {}
+      }
+    }
+  } finally { state._mbankAutoRunning = false; }
+  if (done.length) boot();
+  await loadMbankNotification();
+  showAutoResult(done, failed);
+}
+
+function showAutoResult(done, failed) {
+  const el = document.getElementById('mbankAuto');
+  if (!el || (!done.length && !failed.length)) return;
+  const lines = done.map(x => `<div>✅ <strong>${escHtml(x.label)}</strong>: naimportováno ${x.n} ${x.n === 1 ? 'transakce' : x.n < 5 ? 'transakce' : 'transakcí'}${x.dup ? ` · ${x.dup} už v appce bylo, přeskočeno` : ''}</div>`)
+    .concat(failed.map(f => `<div>⚠ ${escHtml(f)} — výpis zůstal v banneru k ručnímu importu</div>`)).join('');
+  el.innerHTML = `<div style="flex:1;font-size:13px;line-height:1.6"><div style="font-weight:700;margin-bottom:2px">Výpis z mBank — automatický import</div>${lines}</div>
+    <div style="display:flex;gap:8px;flex-shrink:0;align-items:center">
+      ${done.some(x => x.n) ? `<button class="btnp btnsm" onclick="nav('transactions');document.getElementById('mbankAuto').style.display='none'">Zkontrolovat transakce</button>` : ''}
+      <button class="btn btnsm" onclick="document.getElementById('mbankAuto').style.display='none'">✕</button>
+    </div>`;
+  el.style.display = 'flex';
 }
 
 export function hideMbankBanner() {

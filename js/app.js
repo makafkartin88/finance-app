@@ -12,7 +12,7 @@ import { openInvImport, closeInvImport, invDov, invDol, invDod, invOnFile, confi
 import { reloadSheets, saveSettings, initSettings, persistCfg } from './settings.js';
 import { initAuth, logout, isInvestmentsAllowed, isSalaryAllowed } from './auth.js';
 import { loadRecurring, autoGenerateRecurring, openRecurring, closeRecurring, openRecForm, openRecEdit, closeRecForm, saveRecTemplate, generateRecurring, toggleRec, deleteRec, syncRecOsobaRow } from './recurring.js';
-import { openMbankImport, closeMbankImport, mbankDov, mbankDol, mbankDod, onMbankFile, confirmMbankImport, loadMbankNotification, hideMbankBanner, toggleMbankDupDetail, importMbankFromDrive, mbankPickPending, mbankMarkDone, mbankCheckMail } from './mbank-import.js';
+import { openMbankImport, closeMbankImport, mbankDov, mbankDol, mbankDod, onMbankFile, confirmMbankImport, loadMbankNotification, hideMbankBanner, toggleMbankDupDetail, importMbankFromDrive, mbankPickPending, mbankMarkDone, mbankCheckMail, autoImportMbank } from './mbank-import.js';
 import { openColPopover, closePopover, toggleSort, cpSelectAll, cpClearFilter, cpApplyMulti, cpApplyRange } from './table-filters.js';
 import { renderSalary, salApplyRange, salResetRange, salSelect } from './salary.js';
 import { loadDocuments, renderDocs, udajCopy, udajEdit, docOpen, docSearch, docPickFolder, openDocUpload, openDocEdit, closeDocModal,
@@ -77,7 +77,8 @@ export async function loadSheets() {
       loadInvestmentData(isInvestmentsAllowed() ? s : undefined);
       if (isInvestmentsAllowed()) loadUcpNotification();
       loadRecurring(s.Recurring).then(autoGenerateRecurring);
-      loadMbankNotification(s.MbankImport);
+      // nový výpis z noční kontroly pošty se rovnou sám naimportuje (mbank-import.js)
+      loadMbankNotification(s.MbankImport).then(autoImportMbank);
       loadSalaryData(s.Mzdy, s.MzdyImport, s.Inflace);
       applyNastaveni(s.Nastaveni);
       loadDocuments(s.Dokumenty, s.Udaje);

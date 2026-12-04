@@ -1,4 +1,20 @@
 // Čistá logika importu z mBank (bez DOM a pdf.js) — testovaná přes npm test.
+import { newId } from './tx-core.js';
+
+const MN = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// Transakce z výpisu ({ datum 'YYYY-MM-DD', popis, protistrana, castka, typ,
+// kategorie, osoba, metoda, bilance, ucet, poznamka }) → řádek listu Transakce.
+// Pořadí musí odpovídat mapě C v config.js (index 19 = bilance).
+export function mbankSheetRow(t) {
+  const [y, m, d] = t.datum.split('-');
+  const castka = Math.abs(t.castka);
+  const sign = t.typ === 'Příjem' ? castka : -castka;
+  return [`${parseInt(m)}/${parseInt(d)}/${y}`, t.popis, castka, 'CZK', t.ucet || 'Společný účet', t.typ, t.kategorie,
+    t.osoba || 'Oba', t.metoda || 'Převod', t.protistrana || '', t.poznamka || '', sign, `${MN[parseInt(m)]} ${y}`, y,
+    newId(y, m, d, 'mb'), t.typ === 'Výdaj' ? castka : 0, t.typ === 'Příjem' ? castka : 0, sign, '',
+    t.bilance === true || t.bilance === 'TRUE' ? 'TRUE' : 'FALSE'];
+}
 
 export const ACCT_RE = /(?:(\d{1,6})-)?(\d{2,10})\/(\d{4})/;
 

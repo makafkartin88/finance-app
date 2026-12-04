@@ -106,6 +106,8 @@ function doPost(e) {
     if (body.action === 'markMbankImported') {
       return handleMarkMbankImported(body);
     }
+    if (body.action === 'claimMbankImport') return handleClaimMbankImport(body);
+    if (body.action === 'releaseMbankImport') return handleReleaseMbankImport(body);
 
     // ── ZKONTROLOVAT POŠTU HNED (nečekat na měsíční trigger) ──
     if (body.action === 'checkMbankEmail') {
@@ -510,7 +512,7 @@ function handleMarkMbankImported(body) {
     if (!sheet) return ContentService.createTextOutput(JSON.stringify({ success: true })).setMimeType(ContentService.MimeType.JSON);
     var data = sheet.getDataRange().getValues();
     for (var i = 1; i < data.length; i++) {
-      if (data[i][1] === filename && data[i][4] === 'new') {
+      if (data[i][1] === filename && (data[i][4] === 'new' || /^importing/.test(String(data[i][4])))) {
         sheet.getRange(i + 1, 5).setValue('imported');
       }
     }
@@ -520,6 +522,40 @@ function handleMarkMbankImported(body) {
     return ContentService.createTextOutput(JSON.stringify({ error: err.message }))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+// Automatický import výpisu při otevření appky: zařízení si výpis nejdřív
+// „zamluví" (status importing:<čas>), ať ho dvě zařízení otevřená naráz
+// nenaimportují obě (zdvojené transakce). Zamluvení starší než 30 min
+// (zavřená appka uprostřed importu) se bere jako volné.
+var MBANK_CLAIM_MS = 30 * 60000;
+function handleClaimMbankImport(body) {
+  return withLock(function () {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('MbankImport');
+    if (!sheet) return jsonOut({ ok: false });
+    var data = sheet.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (data[i][1] !== body.filename) continue;
+      var st = String(data[i][4]);
+      var m = st.match(/^importing:(\d+)$/);
+      var free = st === 'new' || (m && Date.now() - Number(m[1]) > MBANK_CLAIM_MS);
+      if (!free) return jsonOut({ ok: false });
+      sheet.getRange(i + 1, 5).setValue('importing:' + Date.now());
+      return jsonOut({ ok: true });
+    }
+    return jsonOut({ ok: false });
+  });
+}
+function handleReleaseMbankImport(body) {
+  return withLock(function () {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('MbankImport');
+    if (!sheet) return jsonOut({ success: true });
+    var data = sheet.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (data[i][1] === body.filename && /^importing/.test(String(data[i][4]))) sheet.getRange(i + 1, 5).setValue('new');
+    }
+    return jsonOut({ success: true });
+  });
 }
 
 // ── GET DRIVE FILE AS BASE64 (pro import výplatní pásky bez CORS) ──
@@ -1143,6 +1179,19 @@ function refreshNavCore(e) {
     try { if (slozeniStale(new Date())) log.push(syncSlozeni()); }
     catch (es) { log.push('Složení indexů: ' + es.message); }
 
+    // Pošta každou noc (dřív mBank jednou měsíčně a UniCredit v pondělí):
+    // nový výpis je pak ráno ve frontě a appka ho při otevření naimportuje.
+    if (plan.scheduled) {
+      try { log.push('mBank: ' + checkMbankEmail() + ' nových výpisů'); }
+      catch (eb2) { failed.push('POŠTA'); log.push('mBank pošta: ' + eb2.message); }
+      try {
+        var mail = checkInvestEmail();
+        log.push('Investiční výpisy: ' + (mail.added || 0) + ' nových' + (mail.fixed ? ', ' + mail.fixed + ' rozbaleno dodatečně' : ''));
+        if (mail.error) { failed.push('POŠTA'); log.push(mail.error); }
+        (mail.problems || []).forEach(function (pr) { failed.push('VÝPIS'); log.push(pr); });
+      } catch (em) { failed.push('POŠTA'); log.push('Kontrola pošty: ' + em.message); }
+    }
+
     if (plan.weekly) {
       try { log.push(syncInflation()); }
       catch (ei) { failed.push('INFLACE'); log.push('Inflace z ČSÚ: ' + ei.message); }
@@ -1152,12 +1201,6 @@ function refreshNavCore(e) {
       catch (eb) { failed.push('ZÁLOHA'); log.push('Záloha selhala: ' + eb.message); }
       try { healthCheck().forEach(function (w) { failed.push('KONTROLA'); log.push(w); }); }
       catch (eh) { log.push('Kontrola zdrojů selhala: ' + eh.message); }
-      try {
-        var mail = checkInvestEmail();
-        log.push('Pošta: ' + (mail.added || 0) + ' nových výpisů' + (mail.fixed ? ', ' + mail.fixed + ' rozbaleno dodatečně' : ''));
-        if (mail.error) { failed.push('POŠTA'); log.push(mail.error); }
-        (mail.problems || []).forEach(function (pr) { failed.push('VÝPIS'); log.push(pr); });
-      } catch (em) { failed.push('POŠTA'); log.push('Kontrola pošty: ' + em.message); }
     }
 
     // Upozornění e-mailem když scrape selže (funguje hlavně pro týdenní trigger;

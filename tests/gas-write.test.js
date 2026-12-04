@@ -422,3 +422,23 @@ test('refreshNav: z časovače nevrací webovou odpověď (Google ji hlásil jak
   assert.equal(vm.runInContext('refreshNav({ triggerUid: "t1" })', ctx), undefined);
   assert.equal(vm.runInContext('refreshNav()', ctx), 'ODPOVED');
 });
+
+test('claimMbankImport: výpis si zamluví jen jedno zařízení; prošlé zamluvení se uvolní; po importu „imported"', () => {
+  const sheets = { MbankImport: [['datum', 'soubor', 'fileId', 'zdroj', 'status'], ['d', 'mKonto_za_2026-11.pdf', 'F1', '', 'new']] };
+  const { ctx } = makeGas(sheets);
+  assert.equal(post(ctx, { action: 'claimMbankImport', filename: 'mKonto_za_2026-11.pdf' }).ok, true);
+  assert.match(String(sheets.MbankImport[1][4]), /^importing:\d+$/);
+  assert.equal(post(ctx, { action: 'claimMbankImport', filename: 'mKonto_za_2026-11.pdf' }).ok, false);   // druhé zařízení
+  sheets.MbankImport[1][4] = 'importing:' + (Date.now() - 31 * 60000);                                     // zaseknuté 31 min
+  assert.equal(post(ctx, { action: 'claimMbankImport', filename: 'mKonto_za_2026-11.pdf' }).ok, true);
+  post(ctx, { action: 'markMbankImported', filename: 'mKonto_za_2026-11.pdf' });
+  assert.equal(sheets.MbankImport[1][4], 'imported');
+  assert.equal(post(ctx, { action: 'claimMbankImport', filename: 'mKonto_za_2026-11.pdf' }).ok, false);
+});
+
+test('releaseMbankImport: nepovedený automatický import vrátí výpis do fronty', () => {
+  const sheets = { MbankImport: [['datum', 'soubor', 'fileId', 'zdroj', 'status'], ['d', 'x.pdf', 'F1', '', 'importing:123']] };
+  const { ctx } = makeGas(sheets);
+  post(ctx, { action: 'releaseMbankImport', filename: 'x.pdf' });
+  assert.equal(sheets.MbankImport[1][4], 'new');
+});

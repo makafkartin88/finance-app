@@ -82,3 +82,24 @@ test('guessCategory: benzínky → Doprava (i Globus čerpací stanice, ne Jídl
 test('guessCategory: Nesnězeno (zachráněné jídlo) → Jídlo', () => {
   assert.equal(guessCategory('NESNEZENO.CZ BRNO', 'NESNEZENO.CZ BRNO', 'Výdaj'), 'Jídlo');
 });
+
+test('mbankSheetRow: transakce z výpisu → řádek listu Transakce (pořadí sloupců C, id s „-mb")', async () => {
+  const { mbankSheetRow } = await import('../js/mbank-core.js');
+  const r = mbankSheetRow({ datum: '2026-11-05', popis: 'Billa', protistrana: 'BILLA 805', castka: 250.5, typ: 'Výdaj',
+    kategorie: 'Jídlo', osoba: 'Oba', metoda: 'Karta', bilance: false, poznamka: '' });
+  assert.equal(r[0], '11/5/2026');
+  assert.equal(r[1], 'Billa');
+  assert.equal(r[2], 250.5);
+  assert.equal(r[5], 'Výdaj');
+  assert.equal(r[6], 'Jídlo');
+  assert.equal(r[11], -250.5);
+  assert.equal(r[12], 'Nov 2026');
+  assert.match(r[14], /^20261105-mb[0-9a-f]{8}$/);
+  assert.equal(r[15], 250.5);
+  assert.equal(r[19], 'FALSE');
+  const p = mbankSheetRow({ datum: '2026-11-13', popis: 'Příchozí', protistrana: 'X', castka: 100, typ: 'Příjem', kategorie: 'Příjem', bilance: true });
+  assert.equal(p[11], 100);
+  assert.equal(p[16], 100);
+  assert.equal(p[19], 'TRUE');
+  assert.equal(p[4], 'Společný účet');
+});
