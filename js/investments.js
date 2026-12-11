@@ -4,7 +4,7 @@ import { state } from './state.js';
 import { czk, fetchSheet, fetchSheets, postJson } from './utils.js';
 import { toast } from './app.js';
 import { isInvestmentsAllowed } from './auth.js';
-import { invCZK, curCZK, providerTotals, annualPct, xirr, providerFlows, navAge, providerTwr } from './inv-core.js';
+import { invCZK, curCZK, providerTotals, annualPct, xirr, providerFlows, providerTwr } from './inv-core.js';
 import { allocation, parseSlozeni, parseProfily } from './alloc-core.js';
 
 /* ============================================================
@@ -399,14 +399,13 @@ function rozlozeniCard() {
   const nez = a.trida.find(t => t.name === 'Nezařazeno');
   const dates = Object.values(state.slozeni || {}).map(s => s.asOf).filter(Boolean).sort();
   const note = _rozView === 'firmy'
-    ? `Do jednotlivých firem je rozepsáno ${Math.round(a.pokryti * 100)} % akciové části. U ETF se počítá ~300 největších firem indexu, u aktivních fondů jen top 10 z factsheetu — zbytek jsou malé podíly, které tu nejsou. Nemovitostní fondy firmy neobsahují.`
-    : _rozView === 'trida' ? 'Fondy CODYA a CONSEQ jsou nemovitostní a infrastrukturní, ETF a fondy UniCreditu akciové.'
-    : 'Fondy a ETF jsou rozložené podle svého složení; „Neznámé" je část aktivních fondů, u které správce rozpad nezveřejňuje.';
+    ? `Rozepsáno ${Math.round(a.pokryti * 100)} % akciové části (ETF ~300 firem, aktivní fondy top 10).`
+    : _rozView === 'trida' ? ''
+    : '„Neznámé" = rozpad, který správce nezveřejňuje.';
   return `<div class="card" style="margin-top:16px">
     <div class="card-hdr"><div class="ct">Rozložení portfolia</div>
       <div class="inv-tabs" style="margin:0">${tabs.map(([k, l]) => `<button class="inv-tab${_rozView === k ? ' active' : ''}" onclick="invRozView('${k}')">${l}</button>`).join('')}</div>
     </div>
-    ${a.varovani.length ? `<div class="roz-warn">${a.varovani.map(v => `<div>⚠ ${escHtml(v)}</div>`).join('')}</div>` : ''}
     ${body}
     ${nez ? `<div class="roz-note">Nezařazeno ${czk(Math.round(nez.czk))}: nová pozice bez profilu — doplním ji do listu Profily.</div>` : ''}
     <div class="roz-note">${note}${dates.length ? ` Složení k ${czFromIso(dates[dates.length - 1])}.` : ''} Celkem ${czk(Math.round(a.total))} včetně volné hotovosti.</div>
@@ -694,9 +693,7 @@ function renderProviderView(tabId, provider) {
     const focus = FUND_FOCUS[f.isin] || '';
     const navCol = p >= 0 ? 'ap' : 'an';       // NAV % — barva dle vlastního znaménka
     const czkCol = dCZK >= 0 ? 'ap' : 'an';    // Δ CZK (po kurzu) — může mít jiné znaménko než NAV %
-    const age = navAge(f);
-    const navDateCell = !f.aktualNAVdatum ? '—'
-      : `${escHtml(f.aktualNAVdatum)}${age && age.stale ? ` <span title="Kurz je ${age.days} dní starý — web fondu ani výpis zatím nové ocenění nedal" style="color:var(--amber-text);background:var(--amber-bg);border-radius:4px;padding:0 4px;font-size:10px">⚠ ${age.days} dní</span>` : ''}`;
+    const navDateCell = escHtml(f.aktualNAVdatum) || '—';
     return `<tr>
       <td><div style="font-weight:600">${escHtml(f.nazev || f.isin)}</div><div style="font-size:11px;color:var(--text3)">${escHtml(focus)}${f.mena && f.mena !== 'CZK' ? ' · ' + escHtml(f.mena) : ''}</div></td>
       <td style="color:var(--text2);white-space:nowrap">${escHtml(f.nakupDatum) || '—'}</td>
@@ -704,6 +701,7 @@ function renderProviderView(tabId, provider) {
       <td style="white-space:nowrap">${f.nakupNAV ? f.nakupNAV.toLocaleString('cs-CZ', { minimumFractionDigits: 4 }) : '—'}</td>
       <td style="white-space:nowrap">${f.aktualNAV ? f.aktualNAV.toLocaleString('cs-CZ', { minimumFractionDigits: 4 }) : '—'}</td>
       <td style="color:var(--text2);white-space:nowrap">${navDateCell}</td>
+      <td style="color:var(--text3);white-space:nowrap">?</td>
       <td class="${navCol}" style="white-space:nowrap;font-weight:700">${f.nakupNAV && f.aktualNAV ? pctTxt(p) : '—'}</td>
       <td class="${czkCol}" style="white-space:nowrap">${f.nakupNAV && f.aktualNAV && invCZK(f) ? (dCZK >= 0 ? '+' : '') + czk(dCZK) : '—'}</td>
       <td style="white-space:nowrap;font-weight:600">${czk(curCZK(f))}</td>
@@ -715,7 +713,6 @@ function renderProviderView(tabId, provider) {
   // ── VÝKONNOST & SROVNÁNÍ (období, roční výnos, S&P 500) ──
   // Jen fondy s nákupní cenou — u ostatních nevíme, kolik do nich šlo.
   const costed = funds.filter(f => invCZK(f) > 0);
-  const SAVINGS_PA = 4; // referenční spořák % p.a. (orientační)
   const startIsos = costed.map(f => normDate(f.nakupDatum)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   const navIsos = costed.map(f => normDate(f.aktualNAVdatum)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   const startIso = startIsos[0] || null;
@@ -731,9 +728,8 @@ function renderProviderView(tabId, provider) {
     // šum). XIRR bere v potaz, KDY se do kterého fondu investovalo — dřív se
     // počítalo, jako by všechny peníze ležely od prvního nákupu.
     const x = days >= 365 ? xirr(providerFlows(costed)) : null;
-    const annTxt = x != null ? `~${(x * 100).toFixed(1).replace('.', ',')} % p.a. (XIRR — podle dat nákupů)` : 'roční výnos se ukáže po roce držby';
-    const perLabel = months >= 1.5 ? `${months.toFixed(1).replace('.', ',')} měsíce` : `${days} dní`;
-    let mktRows = '';
+    const perLabel = months >= 1.5 ? `${months.toFixed(1).replace('.', ',')} měs.` : `${days} dní`;
+    let mktRows = '', badge = '';
     // S&P se srovnává k datu NAV fondu (ne k dnešku) — jinak se do srovnání
     // přimíchá pohyb trhu za dny, které fond ještě nezažil. Jen v CZK: dřív
     // se bez kurzu tiše srovnávalo s USD řadou (jiná měna, jiné číslo).
@@ -743,32 +739,23 @@ function renderProviderView(tabId, provider) {
       const mktAnn = annualPct(mktRet, days);
       const diffPP = (periodRet - mktRet) * 100;    // procentní body za období
       // Rozklad: index v USD × pohyb kurzu USD/CZK = výsledek v CZK
-      let debug = '';
-      if (a.spUsd > 0 && b.spUsd > 0 && a.fx > 0 && b.fx > 0) {
-        const idxUsdPct = (b.spUsd / a.spUsd - 1) * 100;
-        const fxPct = (b.fx / a.fx - 1) * 100;
-        debug = `<div style="font-size:11px;color:var(--text3);margin:2px 0 0 12px;line-height:1.6">
-          ↳ index ${idxUsdPct >= 0 ? '+' : ''}${idxUsdPct.toFixed(1).replace('.', ',')} % (USD) × kurz USD/CZK ${a.fx.toFixed(2).replace('.', ',')}→${b.fx.toFixed(2).replace('.', ',')} (${fxPct >= 0 ? '+' : ''}${fxPct.toFixed(1).replace('.', ',')} %) = ${pctTxt(mktRet * 100)} v CZK</div>`;
-      }
-      mktRows = `
-        <div class="metric-row"><div><strong>S&amp;P 500 za stejné období</strong><span>s dividendami, v CZK · k datu NAV ${czFromIso(navIso)}${mktAnn != null ? ` · ~${mktAnn.toFixed(1).replace('.', ',')} % p.a.` : ''}</span></div><strong class="${mktRet >= 0 ? 'ap' : 'an'}">${pctTxt(mktRet * 100)}</strong></div>${debug}
-        <div class="insight insight-badged" style="margin-top:10px"><div><strong>${diffPP >= 0 ? '✅ Předbíháš trh' : '⚠️ Zaostáváš za trhem'}</strong><span>Tvé fondy vs. S&amp;P 500 (korigováno kurzem USD/CZK) za ${perLabel} (${czFromIso(startIso)} → ${czFromIso(navIso)}).${costed.length > 1 ? ' Fondy koupené později jsou v tom období zainvestované kratší dobu, takže srovnání je orientační.' : ''}</span></div><strong class="insight-badge" style="color:${diffPP >= 0 ? 'var(--green)' : 'var(--red)'}">${diffPP >= 0 ? '+' : ''}${diffPP.toFixed(1).replace('.', ',')} pp</strong></div>`;
-    } else {
-      mktRows = `<div style="font-size:11px;color:var(--text3);margin-top:8px">Srovnání s S&amp;P 500 se doplní po aktualizaci kurzů (chybí historie indexu k datu nákupu nebo NAV).</div>`;
+      mktRows = `<div class="metric-row"><div><strong>S&amp;P 500</strong><span>stejné období, v CZK${mktAnn != null ? ` · ~${mktAnn.toFixed(1).replace('.', ',')} % p.a.` : ''}</span></div><strong class="${mktRet >= 0 ? 'ap' : 'an'}">${pctTxt(mktRet * 100)}</strong></div>`;
+      badge = diffPP >= 0
+        ? `<span style="color:var(--green)" title="Předbíháš S&amp;P 500 o ${diffPP.toFixed(1).replace('.', ',')} pp">✔ </span>`
+        : `<span style="color:var(--red)" title="Zaostáváš za S&amp;P 500 o ${Math.abs(diffPP).toFixed(1).replace('.', ',')} pp">❗ </span>`;
     }
     compCard = `<div class="card" style="margin-top:16px">
-      <div class="card-hdr"><div class="ct">Výkonnost &amp; srovnání</div></div>
-      <div class="metric-row"><div><strong>Zhodnocení fondů</strong><span>za ${perLabel} · ${annTxt}</span></div><strong class="${periodRet >= 0 ? 'ap' : 'an'}">${pctTxt(periodRet * 100)}</strong></div>
-      <div class="metric-row"><div><strong>Typický spořicí účet</strong><span>orientační reference</span></div><strong style="color:var(--text2)">~${SAVINGS_PA} % p.a.</strong></div>
+      <div class="card-hdr"><div class="ct">Zhodnocení</div></div>
+      <div class="metric-row"><div><strong>${badge}Fondy</strong><span>${perLabel}${x != null ? ` · ~${(x * 100).toFixed(1).replace('.', ',')} % p.a.` : ''}</span></div><strong class="${periodRet >= 0 ? 'ap' : 'an'}">${pctTxt(periodRet * 100)}</strong></div>
       ${mktRows}
     </div>`;
   }
 
   el.innerHTML = cards + compCard + `<div class="card" style="margin-top:16px">
     <div class="card-hdr"><div class="ct">Fondy — nákupní vs. aktuální cena</div></div>
-    <div class="tw"><table><thead><tr><th>Fond</th><th>Nákup</th><th>Počet CP</th><th>Nákup NAV</th><th>Aktuál NAV</th><th>Kurz k</th><th>Změna</th><th>Změna CZK</th><th>Hodnota</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="tw"><table><thead><tr><th>Fond</th><th>Datum nákupu</th><th>Počet CP</th><th>Nákup NAV</th><th>Aktuál NAV</th><th>Poslední ocenění</th><th>Příští ocenění</th><th>Změna</th><th>Změna CZK</th><th>Hodnota</th></tr></thead><tbody>${rows}</tbody></table></div>
     ${cashRow}
-    <div style="font-size:11px;color:var(--text3);margin-top:12px">Datum kurzu je u každého fondu${_lastRefresh && !_lastRefresh.error ? ` · 🔄 staženo z webu ${_lastRefresh.when.toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}. Fondy se oceňují měsíčně se zpožděním, nejde o realtime kurz; ⚠ = kurz je starší, než by měl být.</div>
+    ${_lastRefresh && !_lastRefresh.error ? `<div style="font-size:11px;color:var(--text3);margin-top:12px">Staženo z webu ${_lastRefresh.when.toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>` : ''}
   </div>`;
 }
 
